@@ -1,0 +1,29 @@
+# Core API
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.6
+python-multipart>=0.0.9
+pydantic>=2.9.2
+
+# PyTorch — custom ExpID-Diff model
+torch>=2.4.0,<2.13.0
+torchvision>=0.19.0,<0.28.0
+
+# HuggingFace — FER validation classifier only (no SD/ControlNet/InstantID)
+transformers>=4.44.0
+
+# Face detection (InsightFace ArcFace embeddings + alignment)
+https://github.com/Gourieff/Assets/raw/main/Insightface/insightface-0.7.3-cp313-cp313-win_amd64.whl
+onnxruntime>=1.19.0
+
+# Vision utilities
+opencv-python>=4.10.0
+mediapipe>=0.10.0
+Pillow>=10.4.0
+numpy>=1.26.0
+
+# Metrics (lpips is optional; VGG fallback is built-in if not installed)
+# lpips>=0.1.4
+
+# Utilities
+python-dotenv>=1.0.1
+aiofiles>=24.1.0

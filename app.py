@@ -1,0 +1,88 @@
+import os
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+
+import logging
+import asyncio
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+
+from api import upload, capture, generate, download, stats
+from utils.config import LOG_DIR, DEVICE
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    handlers=[
+        logging.FileHandler(LOG_DIR / "app.log"),
+        logging.StreamHandler(),
+    ],
+)
+logger = logging.getLogger("expr_gen")
+
+app = FastAPI(
+    title="Synthetic Facial Expression Generator",
+    description="Generates seven identity-preserving facial expressions from a photo for FER dataset augmentation.",
+    version="1.0.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Core API Routers
+app.include_router(upload.router, tags=["upload"])
+app.include_router(capture.router, tags=["capture"])
+app.include_router(generate.router, prefix="/api", tags=["generate"])
+app.include_router(download.router, prefix="/api", tags=["download"])
+app.include_router(stats.router, prefix="/api", tags=["stats"])
+
+# Static mounts for media files and assets
+app.mount("/static/uploads", StaticFiles(directory="uploads"), name="uploads")
+app.mount("/static/generated", StaticFiles(directory="generated"), name="generated")
+app.mount("/static/dataset", StaticFiles(directory="dataset"), name="dataset")
+
+# Serve React static production assets
+try:
+    app.mount("/assets", StaticFiles(directory="frontend/assets"), name="assets")
+except Exception:
+    logger.warning("Vite asset folder /assets not found. Make sure frontend is compiled.")
+
+@app.get("/")
+async def root():
+    """Serves the main frontend React application index page."""
+    import os
+    index_path = "frontend/index.html"
+    if os.path.exists(index_path):
+        return FileResponse(index_path)
+    return {
+        "name": "Synthetic Facial Expression Generator",
+        "device": DEVICE,
+        "docs": "/docs",
+        "message": "React build index.html not found. Access endpoints directly or compile frontend."
+    }
+
+# Background worker queue loop task reference
+queue_task = None
+
+@app.on_event("startup")
+async def startup_event():
+    global queue_task
+    logger.info(f"Starting up Synthetic Expression Generator. Inference device: {DEVICE}")
+    
+    # Initialize and spawn the background asyncio queue loop worker
+    from api.generate import queue_loop
+    queue_task = asyncio.create_task(queue_loop())
+    logger.info("Background queue loop worker task spawned.")
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    global queue_task
+    if queue_task:
+        queue_task.cancel()
+        logger.info("Background queue loop worker task stopped.")
