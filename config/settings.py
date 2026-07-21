@@ -49,6 +49,10 @@ if DEVICE in ("cuda", "mps"):
 else:
     DTYPE = torch.float32
 
+# Model Strategy Selection: identity_pretrained (default) or expid_diff
+GENERATION_BACKEND = os.getenv("GENERATION_BACKEND", "identity_pretrained").lower().strip()
+EXPID_CHECKPOINT = os.getenv("EXPID_CHECKPOINT", "").strip()
+
 # SDXL & InstantID Model Configuration
 # Fallback to local HuggingFace cache snapshot if present, otherwise default model repo ID
 default_sdxl_id = "stabilityai/stable-diffusion-xl-base-1.0"

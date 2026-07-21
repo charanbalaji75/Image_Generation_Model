@@ -165,9 +165,45 @@ def test_health_endpoint():
     
     data = response.json()
     assert data["status"] == "healthy"
+    assert "generation_backend" in data
     assert "device" in data
     assert "quality_gate_thresholds" in data
     assert data["quality_gate_thresholds"]["min_input_width"] == MIN_INPUT_WIDTH
     assert data["quality_gate_thresholds"]["min_input_height"] == MIN_INPUT_HEIGHT
     assert data["quality_gate_thresholds"]["min_face_width"] == MIN_FACE_WIDTH
     assert data["quality_gate_thresholds"]["min_face_height"] == MIN_FACE_HEIGHT
+
+
+# --- 5. Model Strategy Abstraction & Identity Similarity Tests ---
+def test_generation_backend_abstraction():
+    from models.backends import get_generation_backend, PretrainedIdentityBackend
+    backend = get_generation_backend("identity_pretrained")
+    assert isinstance(backend, PretrainedIdentityBackend)
+
+
+def test_missing_expid_checkpoint_rejection():
+    from models.backends import get_generation_backend
+    with pytest.raises(ValueError) as exc_info:
+        get_generation_backend("expid_diff")
+    assert "expid_diff" in str(exc_info.value)
+
+
+def test_identity_similarity_calculation():
+    from services.generation_service import calculate_identity_similarity
+    emb1 = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+    emb2 = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+    sim = calculate_identity_similarity(emb1, emb2)
+    assert abs(sim - 1.0) < 1e-4
+
+    emb3 = np.array([-1.0, -2.0, -3.0], dtype=np.float32)
+    sim_opp = calculate_identity_similarity(emb1, emb3)
+    assert sim_opp == 0.0
+
+
+def test_seven_expression_labels_present():
+    from config.settings import EXPRESSIONS
+    required = ["happy", "sad", "angry", "fear", "surprise", "disgust", "neutral"]
+    for req in required:
+        assert req in EXPRESSIONS
+    assert len(EXPRESSIONS) == 7
+

@@ -114,11 +114,12 @@ async def health_check():
     """Returns application status, active device, and quality gate configuration thresholds."""
     from config.settings import (
         MIN_INPUT_WIDTH, MIN_INPUT_HEIGHT, MIN_FACE_WIDTH, MIN_FACE_HEIGHT,
-        MAX_YAW_DEG, MAX_PITCH_DEG, MAX_ROLL_DEG, SDXL_MODEL_ID, DTYPE
+        MAX_YAW_DEG, MAX_PITCH_DEG, MAX_ROLL_DEG, SDXL_MODEL_ID, DTYPE, GENERATION_BACKEND
     )
     return {
         "status": "healthy",
         "version": "1.0.0",
+        "generation_backend": GENERATION_BACKEND,
         "device": str(DEVICE),
         "dtype": str(DTYPE),
         "sdxl_model_id": str(SDXL_MODEL_ID),

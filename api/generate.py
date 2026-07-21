@@ -127,23 +127,18 @@ async def process_generation_job(session_id: str, expressions: list[str], initia
     dataset_svc = DatasetService.instance()
     
     session = history_svc.get_session(session_id)
-    if not session:
-        logger.error(f"Session {session_id} not found in history database")
-        return
-        
-        # Determine person ID
-    person_id = session.person_id
     original_img_path = UPLOAD_DIR / f"{session_id}.png"
-    aligned_img_path = UPLOAD_DIR / f"{session_id}_aligned.png"
     
-    if not original_img_path.exists() or not aligned_img_path.exists():
-        logger.error(f"Paths for session {session_id} are missing on disk")
+    if not original_img_path.exists():
+        logger.error(f"Source image path for session {session_id} is missing on disk")
         return
 
-    # 1. Load source images
+    # 1. Load source image
     image_bgr = await asyncio.to_thread(cv2.imread, str(original_img_path))
-    aligned_bgr = await asyncio.to_thread(cv2.imread, str(aligned_img_path))
-    
+    if image_bgr is None:
+        logger.error(f"Could not read source image for session {session_id}")
+        return
+
     total = len(expressions)
     _ACTIVE_JOBS[session_id] = {
         "status": "generating",
@@ -159,131 +154,97 @@ async def process_generation_job(session_id: str, expressions: list[str], initia
         "message": "Preparing model pipeline and loading neural network weights into memory..."
     })
 
-    # 2. Setup models and face alignment
-    manager = ModelManager.instance()
-    await asyncio.to_thread(manager.load_models)
+    # 2. Detect faces using FaceDetectionService
+    from services.face_service import FaceDetectionService
+    face_svc = FaceDetectionService.instance()
+    faces = await asyncio.to_thread(face_svc.detect_faces, image_bgr)
     
-    faces = await asyncio.to_thread(manager.face_analysis.get, image_bgr)
-    if not faces:
+    if not faces or len(faces) == 0:
         logger.error("No face detected in original image during background worker processing")
-        return
-    face = faces[0]
-    face_embedding = face.normed_embedding.astype(np.float32)
-    
-    # MediaPipe Face landmarks for expanded contour masking
-    from models.face_detector import FaceDetector
-    _detector = FaceDetector()
-    landmarks_orig = await asyncio.to_thread(_detector.detect_landmarks_mediapipe, image_bgr)
-    
-    M = np.array(session.quality["alignment_matrix"], dtype=np.float32)
-
-    await _WS_MANAGER.broadcast_session(session_id, {
-        "type": "progress",
-        "status": "starting",
-        "progress_pct": 0.0,
-        "message": f"Starting generation of {total} expressions using SDXL + InstantID."
-    })
-
-    base_seed = initial_seed if initial_seed is not None else int(time.time())
-
-    for idx, expression in enumerate(expressions):
+        _ACTIVE_JOBS[session_id]["status"] = "failed"
+        _ACTIVE_JOBS[session_id]["error"] = "No face detected"
         await _WS_MANAGER.broadcast_session(session_id, {
             "type": "progress",
-            "status": "processing",
-            "expression": expression,
-            "progress_pct": round((idx / total) * 100, 1),
-            "message": f"Processing '{expression}' expression..."
+            "status": "failed",
+            "message": "No face detected in source image."
         })
+        return
 
-        t_start = time.time()
-        
-        # 3. Generate candidate with retry loop
-        gen_crop, metrics, val_results = await asyncio.to_thread(
-            generate_with_retry,
-            aligned_source_bgr=aligned_bgr,
-            face_embedding=face_embedding,
-            original_kps=face.kps,
-            M=M,
-            expression=expression,
-            base_seed=base_seed
-        )
-        
-        gen_duration = time.time() - t_start
-        metrics["generation_time_s"] = gen_duration
+    # 3. Delegate to ExpressionGenerationService
+    from services.generation_service import ExpressionGenerationService
+    gen_svc = ExpressionGenerationService.instance()
+    base_seed = initial_seed if initial_seed is not None else int(time.time())
+    loop = asyncio.get_running_loop()
 
-        # 4. Blend face back to background
-        blended_bgr = await asyncio.to_thread(
-            blend_face_to_original,
-            original_bgr=image_bgr,
-            generated_face_bgr=gen_crop,
-            landmarks_orig=landmarks_orig,
-            M=M
+    def sync_progress(curr_idx, total_count, expr_name):
+        _ACTIVE_JOBS[session_id]["progress_pct"] = round((curr_idx / total_count) * 100, 1)
+        asyncio.run_coroutine_threadsafe(
+            _WS_MANAGER.broadcast_session(session_id, {
+                "type": "progress",
+                "status": "processing",
+                "expression": expr_name.lower(),
+                "progress_pct": round((curr_idx / total_count) * 100, 1),
+                "message": f"Generating {curr_idx}/{total_count}: {expr_name}..."
+            }),
+            loop
         )
-        
-        # Save output image
-        out_dir = GENERATED_DIR / expression
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out_path = out_dir / f"{session_id}_{expression}.png"
-        await asyncio.to_thread(cv2.imwrite, str(out_path), blended_bgr)
-        
-        # Save stage-by-stage debug outputs if enabled
-        if DEBUG_GENERATION:
-            await save_debug_stages(
-                session_id=session_id,
-                expression=expression,
-                image_bgr=image_bgr,
-                aligned_bgr=aligned_bgr,
-                final_restored_bgr=gen_crop,
-                blended_bgr=blended_bgr,
-                landmarks_orig=landmarks_orig,
-                M=M
-            )
-        
-        final_confidence = val_results["expression_score"]
 
-        # 5. Copy to structured dataset directory and update metadata
-        dataset_svc.export_to_dataset(
-            person_id=person_id,
-            expression=expression,
-            image_path=str(out_path),
-            confidence=final_confidence,
-            seed=base_seed,
-            prompt="",  # Loaded inside service from prompts configuration
-            metrics=metrics
-        )
-        
-        # 6. Save in History database
+    res_data = await asyncio.to_thread(
+        gen_svc.generate_all_expressions,
+        image_bgr=image_bgr,
+        faces=faces,
+        session_id=session_id,
+        base_seed=base_seed,
+        progress_callback=sync_progress
+    )
+
+    # 4. Save history records for all generated expressions
+    person_id = session.person_id if session else dataset_svc.get_next_person_id()
+
+    for expr, res in res_data["results"].items():
+        sim_score = res["identity_similarity"]
+        img_url = res["path"]
+
+        # Record in history and dataset services
         history_svc.add_expression(
             session_id=session_id,
-            expression=expression,
-            image_path=f"/static/generated/{expression}/{session_id}_{expression}.png",
-            confidence=final_confidence,
+            expression=expr,
+            image_path=img_url,
+            confidence=sim_score,
             seed=base_seed,
             prompt="",
-            metrics=metrics
+            metrics={"identity_similarity": sim_score}
         )
-        
-        _ACTIVE_JOBS[session_id]["completed"].append(expression)
-        _ACTIVE_JOBS[session_id]["progress_pct"] = round(((idx + 1) / total) * 100, 1)
 
-        # Broadcast result to WebSocket
+        dataset_svc.export_to_dataset(
+            person_id=person_id,
+            expression=expr,
+            image_path=res["local_path"],
+            confidence=sim_score,
+            seed=base_seed,
+            prompt="",
+            metrics={"identity_similarity": sim_score}
+        )
+
+        _ACTIVE_JOBS[session_id]["completed"].append(expr)
         await _WS_MANAGER.broadcast_session(session_id, {
             "type": "result",
-            "expression": expression,
-            "image_url": f"/static/generated/{expression}/{session_id}_{expression}.png",
-            "confidence": final_confidence,
-            "metrics": metrics
+            "expression": expr,
+            "image_url": img_url,
+            "confidence": sim_score,
+            "metrics": {"identity_similarity": sim_score}
         })
 
     _ACTIVE_JOBS[session_id]["status"] = "complete"
-    
+    _ACTIVE_JOBS[session_id]["progress_pct"] = 100.0
+
     await _WS_MANAGER.broadcast_session(session_id, {
         "type": "progress",
         "status": "complete",
         "progress_pct": 100.0,
-        "message": "All expressions successfully generated and validated.",
+        "message": "All 7 expressions successfully generated and validated.",
         "outputs": {
-            expr: f"/static/generated/{expr}/{session_id}_{expr}.png" for expr in expressions
+            expr: res["path"] for expr, res in res_data["results"].items()
         }
     })
 
