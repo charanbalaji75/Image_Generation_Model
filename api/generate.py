@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import time
+import traceback
 import cv2
 import numpy as np
 from pathlib import Path
@@ -123,6 +124,7 @@ async def save_debug_stages(
 
 # Background Queue Processor
 async def process_generation_job(session_id: str, expressions: list[str], initial_seed: int | None):
+    logger.info(f"[JOB START] Processing generation job for session: {session_id}")
     history_svc = HistoryService.instance()
     dataset_svc = DatasetService.instance()
     
@@ -130,14 +132,16 @@ async def process_generation_job(session_id: str, expressions: list[str], initia
     original_img_path = UPLOAD_DIR / f"{session_id}.png"
     
     if not original_img_path.exists():
-        logger.error(f"Source image path for session {session_id} is missing on disk")
+        logger.error(f"[JOB ERROR] Source image path for session {session_id} is missing on disk: {original_img_path}")
         return
 
+    logger.info(f"[JOB] Loading source image from: {original_img_path}")
     # 1. Load source image
     image_bgr = await asyncio.to_thread(cv2.imread, str(original_img_path))
     if image_bgr is None:
-        logger.error(f"Could not read source image for session {session_id}")
+        logger.error(f"[JOB ERROR] Could not read source image for session {session_id}")
         return
+    logger.info(f"[JOB] Source image loaded OK, shape={image_bgr.shape}")
 
     total = len(expressions)
     _ACTIVE_JOBS[session_id] = {
@@ -258,7 +262,8 @@ async def queue_loop():
         try:
             await process_generation_job(session_id, expressions, seed)
         except Exception as e:
-            logger.error(f"Error in background worker processing session {session_id}: {e}")
+            tb = traceback.format_exc()
+            logger.error(f"[QUEUE ERROR] Exception in background worker for session {session_id}:\n{tb}")
             await _WS_MANAGER.broadcast_session(session_id, {
                 "type": "progress",
                 "status": "failed",

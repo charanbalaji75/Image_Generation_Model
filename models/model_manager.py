@@ -26,7 +26,7 @@ logger = logging.getLogger("expr_gen.model_manager")
 import threading
 class ModelManager:
     _instance = None
-    _lock = threading.Lock()
+    _lock = threading.RLock()  # RLock so load_models() can call load_face_analysis() without deadlock
 
     def __init__(self):
         self.pipe = None

@@ -18,13 +18,4 @@ try:
 except Exception:
     pass
 
-# Suppress low-level C++ stderr telemetry prints at OS file descriptor level
-try:
-    if sys.stderr and hasattr(sys.stderr, "fileno"):
-        devnull_fd = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull_fd, 2)
-        os.close(devnull_fd)
-except Exception:
-    pass
-
 from config.settings import *

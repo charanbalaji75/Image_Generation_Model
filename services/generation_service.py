@@ -6,6 +6,7 @@ import os
 import cv2
 import uuid
 import torch
+import traceback
 import numpy as np
 import logging
 import threading
@@ -131,7 +132,8 @@ class ExpressionGenerationService:
                             f"below threshold {IDENTITY_SIMILARITY_THRESHOLD}. Retrying..."
                         )
                 except Exception as e:
-                    logger.error(f"Error during '{expression}' attempt {attempts}: {e}")
+                    tb = traceback.format_exc()
+                    logger.error(f"[EXPR ERROR] Error during '{expression}' attempt {attempts}:\n{tb}")
 
             if best_img is None:
                 # Fallback to aligned crop if generation completely failed
