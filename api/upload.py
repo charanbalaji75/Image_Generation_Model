@@ -81,13 +81,13 @@ async def upload_image(
     person_id = dataset_svc.get_next_person_id()
     
     # Register upload history
-    metrics = report["metrics"]
+    metrics = report.get("metrics", {})
     quality_data = {
-        "blur_score": metrics["blur_score"],
-        "brightness": metrics["brightness"],
-        "face_count": metrics["face_count"],
-        "yaw_deg": metrics["yaw_deg"],
-        "pitch_deg": metrics["pitch_deg"],
+        "blur_score": metrics.get("blur_score", 0.0),
+        "brightness": metrics.get("brightness", 0.0),
+        "face_count": metrics.get("face_count", 1),
+        "yaw_deg": metrics.get("yaw_deg", metrics.get("yaw", 0.0)),
+        "pitch_deg": metrics.get("pitch_deg", metrics.get("pitch", 0.0)),
         "alignment_matrix": M.tolist()
     }
     

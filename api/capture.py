@@ -26,22 +26,30 @@ async def capture_image(payload: CaptureRequest):
             detail="Consent confirmation required before processing a webcam capture.",
         )
 
-    raw = payload.image_base64.split(",")[-1]  # strip data URL prefix if present
+    raw = payload.image_base64.split(",")[-1]
     try:
         img_bytes = base64.b64decode(raw)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid base64 image data")
-
-    npbuf = np.frombuffer(img_bytes, np.uint8)
-    image_bgr = cv2.imdecode(npbuf, cv2.IMREAD_COLOR)
-    if image_bgr is None:
-        raise HTTPException(status_code=400, detail="Could not decode captured image")
+        from utils.image_processing import decode_and_orient_image
+        image_bgr = decode_and_orient_image(img_bytes)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Could not decode captured image: {e}")
 
     faces = _detector.detect(image_bgr)
     report = run_quality_gate(image_bgr, faces)
 
     if not report.passed:
-        raise HTTPException(status_code=422, detail={"reasons": report.reasons})
+        errors_list = report.reasons
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "success": False,
+                "stage": "quality_gate",
+                "message": "Webcam capture failed quality validation.",
+                "errors": errors_list,
+                "reasons": errors_list,
+                "metrics": report.to_dict()["metrics"]
+            }
+        )
 
     session_id = str(uuid.uuid4())
     dest_path = UPLOAD_DIR / f"{session_id}.png"
