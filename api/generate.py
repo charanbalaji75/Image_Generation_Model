@@ -150,8 +150,8 @@ async def process_generation_job(session_id: str, expressions: list[str], initia
     await _WS_MANAGER.broadcast_session(session_id, {
         "type": "progress",
         "status": "starting",
-        "progress_pct": 0.0,
-        "message": "Preparing model pipeline and loading neural network weights into memory..."
+        "progress_pct": 2.0,
+        "message": "Loading SDXL Base + InstantID models into GPU memory (please wait)..."
     })
 
     # 2. Detect faces using FaceDetectionService
