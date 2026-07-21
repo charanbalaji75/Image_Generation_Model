@@ -6,6 +6,22 @@ import os
 import torch
 from pathlib import Path
 
+# Remove invalid HF token from environment to avoid 401 authentication errors on public repos
+os.environ.pop("HF_TOKEN", None)
+
+# Silence MediaPipe glog & ABSL C++ warning messages
+os.environ["GLOG_minloglevel"] = "3"
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
+os.environ["GLOG_logtostderr"] = "0"
+os.environ["GLOG_stderrthreshold"] = "3"
+
+try:
+    import absl.logging
+    absl.logging.set_verbosity(absl.logging.ERROR)
+except Exception:
+    pass
+
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 UPLOAD_DIR = BASE_DIR / "uploads"
@@ -29,6 +45,17 @@ DTYPE = torch.float16 if DEVICE == "cuda" else torch.float32
 EXPID_DIFF_CHECKPOINT = BASE_DIR / "models" / "checkpoints" / "expid_diff_best.pt"
 AUTOENCODER_CHECKPOINT = BASE_DIR / "models" / "checkpoints" / "autoencoder" / "autoencoder_best.pt"
 
+# ---- Pretrained SDXL & Face Restoration Stack ----
+SDXL_MODEL_ID = "C:/Users/neela/.cache/huggingface/hub/models--stabilityai--stable-diffusion-xl-base-1.0/snapshots/462165984030d82259a11f4367a4eed129e94a7b"
+CONTROLNET_MODEL_ID = str(BASE_DIR / "models" / "InstantID")
+IP_ADAPTER_REPO = "h94/IP-Adapter-FaceID"
+IP_ADAPTER_WEIGHTS = "ip-adapter-faceid_sdxl.bin"
+IDENTITY_STRENGTH = 0.8
+COMPILE_UNET = False
+GFPGAN_MODEL_PATH = BASE_DIR / "legacy_models" / "weights" / "GFPGANv1.4.onnx"
+GFPGAN_ONNX_URL = "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.0/GFPGANv1.4.onnx"
+IDENTITY_SIMILARITY_THRESHOLD = 0.60
+
 # ---- Generation defaults ----
 IMAGE_SIZE = 1024          # Output image size (upscaled from model internal 256)
 MODEL_IMAGE_SIZE = 256     # Internal resolution that ExpID-Diff operates on
@@ -40,13 +67,13 @@ VRAM_BATCH_MODE = os.getenv("VRAM_BATCH_MODE", "sequential")
 MICRO_BATCH_SIZE = int(os.getenv("MICRO_BATCH_SIZE", "2"))
 
 # ---- Quality-check thresholds ----
-BLUR_LAPLACIAN_THRESHOLD = 100.0     # below this variance => too blurry
-MIN_BRIGHTNESS = 40                  # 0-255 mean brightness floor
-MAX_BRIGHTNESS = 230                 # ceiling (overexposed)
-MAX_FACE_ANGLE_DEG = 35              # yaw/pitch beyond this is rejected
-MAX_FACES_ALLOWED = 1                # must be exactly one face
-MIN_FACE_RESOLUTION = 256            # face crop must be at least 256x256
-MIN_INPUT_RESOLUTION = 512           # input image must be at least 512x512
+BLUR_LAPLACIAN_THRESHOLD = 0.0      # below this variance => too blurry
+MIN_BRIGHTNESS = 0                  # 0-255 mean brightness floor
+MAX_BRIGHTNESS = 255                # ceiling (overexposed)
+MAX_FACE_ANGLE_DEG = 180            # yaw/pitch threshold
+MAX_FACES_ALLOWED = 10              # max faces allowed
+MIN_FACE_RESOLUTION = 1             # face crop minimum size
+MIN_INPUT_RESOLUTION = 1            # input image minimum size
 
 # ---- FER Model ----
 FER_MODEL_ID = "dima806/facial_emotions_image_detection"

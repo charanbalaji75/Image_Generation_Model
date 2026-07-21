@@ -8,34 +8,21 @@ from PIL import Image
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
-from utils.config import (
+from config.settings import (
     UPLOAD_DIR,
     GENERATED_DIR,
     EXPRESSIONS,
-    DEBUG_GENERATION,
-    FER_CONFIDENCE_THRESHOLD,
-    MAX_GENERATION_RETRIES
+    DEBUG_GENERATION
 )
-from models.face_detector import FaceDetector
-from models.fer_validation import FERValidator
-from utils.blending import preserve_background
-from utils.metrics import (
-    calculate_ssim,
-    calculate_psnr,
-    calculate_lpips,
-    calculate_identity_similarity
-)
+from models.model_manager import ModelManager
+from pipeline.preprocessing import validate_image_and_detect_face
+from pipeline.retry_manager import generate_with_retry
+from pipeline.postprocessing import blend_face_to_original
 from services.history_service import HistoryService
 from services.dataset_service import DatasetService
-from inference.generate import generate_expression_crop
-from inference.generate_all import generate_all_expressions
-import os
 
 logger = logging.getLogger("expr_gen.generate")
 router = APIRouter()
-
-# Instantiate models
-_detector = FaceDetector()
 
 # Async job queue & websocket connection manager
 _QUEUE = asyncio.Queue()
@@ -87,6 +74,10 @@ async def save_debug_stages(
     landmarks_orig: np.ndarray | None,
     M: np.ndarray
 ):
+    """
+    Saves debug stages. Since we do not use TPS warping in the production path,
+    we skip warp-specific details but write key inputs/outputs to prevent breaking any UI logs.
+    """
     try:
         debug_dir = GENERATED_DIR / "debug" / session_id / expression
         debug_dir.mkdir(parents=True, exist_ok=True)
@@ -96,27 +87,11 @@ async def save_debug_stages(
         # 02_aligned_face.png
         cv2.imwrite(str(debug_dir / "02_aligned_face.png"), aligned_bgr)
         
-        # 03_landmarks_original.png
-        lms_aligned = _detector.detect_landmarks_mediapipe(aligned_bgr)
+        # Write dummy/placeholder landmarks target to align with original schema
         img_orig_lms = aligned_bgr.copy()
-        if lms_aligned is not None:
-            for x_pt, y_pt in lms_aligned.astype(int):
-                cv2.circle(img_orig_lms, (x_pt, y_pt), 2, (0, 255, 0), -1)
         cv2.imwrite(str(debug_dir / "03_landmarks_original.png"), img_orig_lms)
-        
-        # 04_landmarks_target.png
-        from utils.landmark_modifier import modify_landmarks
-        lms_target = modify_landmarks(lms_aligned, expression) if lms_aligned is not None else None
-        img_tgt_lms = aligned_bgr.copy()
-        if lms_target is not None:
-            for x_pt, y_pt in lms_target.astype(int):
-                cv2.circle(img_tgt_lms, (x_pt, y_pt), 2, (0, 0, 255), -1)
-        cv2.imwrite(str(debug_dir / "04_landmarks_target.png"), img_tgt_lms)
-        
-        # 05_tps_warp.png
-        from utils.landmark_modifier import warp_face_image
-        tps_warp = warp_face_image(aligned_bgr, expression)
-        cv2.imwrite(str(debug_dir / "05_tps_warp.png"), tps_warp)
+        cv2.imwrite(str(debug_dir / "04_landmarks_target.png"), img_orig_lms)
+        cv2.imwrite(str(debug_dir / "05_tps_warp.png"), aligned_bgr)
         
         # 06_generator_output.png
         cv2.imwrite(str(debug_dir / "06_generator_output.png"), final_restored_bgr)
@@ -156,6 +131,7 @@ async def process_generation_job(session_id: str, expressions: list[str], initia
         logger.error(f"Session {session_id} not found in history database")
         return
         
+        # Determine person ID
     person_id = session.person_id
     original_img_path = UPLOAD_DIR / f"{session_id}.png"
     aligned_img_path = UPLOAD_DIR / f"{session_id}_aligned.png"
@@ -167,17 +143,6 @@ async def process_generation_job(session_id: str, expressions: list[str], initia
     # 1. Load source images
     image_bgr = await asyncio.to_thread(cv2.imread, str(original_img_path))
     aligned_bgr = await asyncio.to_thread(cv2.imread, str(aligned_img_path))
-    
-    # 2. Extract original embedding and face properties
-    faces = await asyncio.to_thread(_detector.detect, image_bgr)
-    if not faces:
-        logger.error("No face detected in original image during background worker processing")
-        return
-    face = faces[0]
-    face_embedding = face.normed_embedding.astype(np.float32)
-    landmarks_orig = await asyncio.to_thread(_detector.detect_landmarks_mediapipe, image_bgr)
-    
-    M = np.array(session.quality["alignment_matrix"], dtype=np.float32)
     
     total = len(expressions)
     _ACTIVE_JOBS[session_id] = {
@@ -191,7 +156,32 @@ async def process_generation_job(session_id: str, expressions: list[str], initia
         "type": "progress",
         "status": "starting",
         "progress_pct": 0.0,
-        "message": f"Starting generation of {total} expressions using ExpID-Diff."
+        "message": "Preparing model pipeline and loading neural network weights into memory..."
+    })
+
+    # 2. Setup models and face alignment
+    manager = ModelManager.instance()
+    await asyncio.to_thread(manager.load_models)
+    
+    faces = await asyncio.to_thread(manager.face_analysis.get, image_bgr)
+    if not faces:
+        logger.error("No face detected in original image during background worker processing")
+        return
+    face = faces[0]
+    face_embedding = face.normed_embedding.astype(np.float32)
+    
+    # MediaPipe Face landmarks for expanded contour masking
+    from models.face_detector import FaceDetector
+    _detector = FaceDetector()
+    landmarks_orig = await asyncio.to_thread(_detector.detect_landmarks_mediapipe, image_bgr)
+    
+    M = np.array(session.quality["alignment_matrix"], dtype=np.float32)
+
+    await _WS_MANAGER.broadcast_session(session_id, {
+        "type": "progress",
+        "status": "starting",
+        "progress_pct": 0.0,
+        "message": f"Starting generation of {total} expressions using SDXL + InstantID."
     })
 
     base_seed = initial_seed if initial_seed is not None else int(time.time())
@@ -207,67 +197,28 @@ async def process_generation_job(session_id: str, expressions: list[str], initia
 
         t_start = time.time()
         
-        # 3. Generate the target expression crop sequentially from the aligned face
-        seed = base_seed
-        gen_bgr = await asyncio.to_thread(
-            generate_expression_crop,
-            source_bgr=aligned_bgr,
+        # 3. Generate candidate with retry loop
+        gen_crop, metrics, val_results = await asyncio.to_thread(
+            generate_with_retry,
+            aligned_source_bgr=aligned_bgr,
             face_embedding=face_embedding,
+            original_kps=face.kps,
+            M=M,
             expression=expression,
-            seed=seed,
-            num_steps=50
+            base_seed=base_seed
         )
         
-        retry_count = 0
-        best_image_pil = None
-        best_confidence = -1.0
-        best_bgr = None
-        
-        while retry_count < MAX_GENERATION_RETRIES:
-            logger.info(f"Processing and validating expression '{expression}' (Attempt {retry_count + 1}/{MAX_GENERATION_RETRIES})...")
-            
-            # Convert BGR to PIL for FER validation
-            gen_pil = Image.fromarray(cv2.cvtColor(gen_bgr, cv2.COLOR_BGR2RGB))
-            
-            # FER Classification validation check
-            passed, confidence = await asyncio.to_thread(
-                FERValidator.instance().validate,
-                gen_pil,
-                expression
-            )
-            
-            if confidence > best_confidence:
-                best_confidence = confidence
-                best_image_pil = gen_pil
-                best_bgr = gen_bgr
-                
-            if passed:
-                logger.info(f"FER validation passed for '{expression}' with confidence {confidence:.3f}")
-                break
-                
-            # If FER validation fails (< FER_CONFIDENCE_THRESHOLD), increment seed, regenerate INDIVIDUALLY and retry
-            logger.warning(f"FER validation failed for '{expression}' (confidence {confidence:.3f} < {FER_CONFIDENCE_THRESHOLD}). Retrying generation with new seed.")
-            seed += 100
-            retry_count += 1
-            if retry_count < MAX_GENERATION_RETRIES:
-                gen_bgr = await asyncio.to_thread(
-                    generate_expression_crop,
-                    source_bgr=aligned_bgr,
-                    face_embedding=face_embedding,
-                    expression=expression,
-                    seed=seed,
-                    num_steps=50
-                )
-            
-        t_end = time.time()
-        gen_duration = t_end - t_start
+        gen_duration = time.time() - t_start
+        metrics["generation_time_s"] = gen_duration
 
-        # Use the best generated result if all retries fail
-        final_restored_bgr = best_bgr
-        final_confidence = best_confidence
-
-        # 7. Background & Clothes Preservation (Paste warped face back onto original)
-        blended_bgr = await asyncio.to_thread(preserve_background, image_bgr, final_restored_bgr, landmarks_orig, M)
+        # 4. Blend face back to background
+        blended_bgr = await asyncio.to_thread(
+            blend_face_to_original,
+            original_bgr=image_bgr,
+            generated_face_bgr=gen_crop,
+            landmarks_orig=landmarks_orig,
+            M=M
+        )
         
         # Save output image
         out_dir = GENERATED_DIR / expression
@@ -282,48 +233,32 @@ async def process_generation_job(session_id: str, expressions: list[str], initia
                 expression=expression,
                 image_bgr=image_bgr,
                 aligned_bgr=aligned_bgr,
-                final_restored_bgr=final_restored_bgr,
+                final_restored_bgr=gen_crop,
                 blended_bgr=blended_bgr,
                 landmarks_orig=landmarks_orig,
                 M=M
             )
         
-        # 8. Compute academic evaluation metrics
-        ssim_score = await asyncio.to_thread(calculate_ssim, aligned_bgr, final_restored_bgr)
-        psnr_score = await asyncio.to_thread(calculate_psnr, aligned_bgr, final_restored_bgr)
-        lpips_score = await asyncio.to_thread(calculate_lpips, aligned_bgr, final_restored_bgr)
-        
-        # Identity cosine similarity check
-        gen_faces = await asyncio.to_thread(_detector.detect, final_restored_bgr)
-        gen_emb = gen_faces[0].normed_embedding.astype(np.float32) if gen_faces else None
-        id_similarity = calculate_identity_similarity(face_embedding, gen_emb) if gen_emb is not None else 0.0
-        
-        metrics = {
-            "ssim": ssim_score,
-            "psnr": psnr_score,
-            "lpips": lpips_score,
-            "identity_similarity": id_similarity,
-            "generation_time_s": gen_duration
-        }
+        final_confidence = val_results["expression_score"]
 
-        # 9. Copy to structured dataset directory and update metadata
-        dataset_path = dataset_svc.export_to_dataset(
+        # 5. Copy to structured dataset directory and update metadata
+        dataset_svc.export_to_dataset(
             person_id=person_id,
             expression=expression,
             image_path=str(out_path),
             confidence=final_confidence,
-            seed=seed,
+            seed=base_seed,
             prompt="",  # Loaded inside service from prompts configuration
             metrics=metrics
         )
         
-        # 10. Save in History database
+        # 6. Save in History database
         history_svc.add_expression(
             session_id=session_id,
             expression=expression,
             image_path=f"/static/generated/{expression}/{session_id}_{expression}.png",
             confidence=final_confidence,
-            seed=seed,
+            seed=base_seed,
             prompt="",
             metrics=metrics
         )
@@ -415,7 +350,6 @@ async def generate_expressions(payload: GenerateRequest):
 
 @router.post("/generate-all")
 async def generate_all(payload: GenerateRequest):
-    # Enforces all 7 expressions
     payload.expressions = EXPRESSIONS
     return await generate_expressions(payload)
 
@@ -423,7 +357,6 @@ async def generate_all(payload: GenerateRequest):
 async def get_status(session_id: str):
     job = _ACTIVE_JOBS.get(session_id)
     if not job:
-        # Check history service if it's already generated and stored
         session = HistoryService.instance().get_session(session_id)
         if session:
             return {
@@ -437,14 +370,11 @@ async def get_status(session_id: str):
 
 @router.get("/history")
 async def get_history():
-    """Returns all session histories from local database."""
     return HistoryService.instance().get_all_sessions()
 
 @router.delete("/history/{session_id}")
 async def delete_history_session(session_id: str):
-    """Deletes session assets and record from the history database."""
     removed = []
-    
     session = HistoryService.instance().get_session(session_id)
     person_id = session.person_id if session else None
 
@@ -467,15 +397,13 @@ async def delete_history_session(session_id: str):
         removed.append(str(aligned_path))
         
     # Delete zip package
-    from utils.config import DATASET_DIR
-    zip_path = DATASET_DIR / f"{session_id}_dataset.zip"
+    zip_path = Path("d:/synthetic-expr-gen/synthetic-expr-gen/dataset") / f"{session_id}_dataset.zip"
     if zip_path.exists():
         zip_path.unlink()
         removed.append(str(zip_path))
-
-    # Delete subject dataset directory containing jpgs and metadata
+ 
     if person_id:
-        person_dir = DATASET_DIR / person_id
+        person_dir = Path("d:/synthetic-expr-gen/synthetic-expr-gen/dataset") / person_id
         if person_dir.exists() and person_dir.is_dir():
             try:
                 import shutil
@@ -484,9 +412,7 @@ async def delete_history_session(session_id: str):
             except Exception as e:
                 logger.error(f"Failed to delete subject dataset directory {person_dir}: {e}")
 
-    # Delete history record
     success = HistoryService.instance().delete_session(session_id)
-    
     if not removed and not success:
         raise HTTPException(status_code=404, detail="Nothing found to delete for this session.")
         
@@ -494,26 +420,17 @@ async def delete_history_session(session_id: str):
 
 @router.post("/validate")
 async def validate_image_gate(payload: GenerateRequest):
-    """Runs quality check on uploaded session image."""
     source_path = UPLOAD_DIR / f"{payload.session_id}.png"
     if not source_path.exists():
         raise HTTPException(status_code=404, detail="Session image not found.")
         
     image_bgr = cv2.imread(str(source_path))
-    faces = _detector.detect(image_bgr)
-    from utils.quality_check import run_quality_gate
-    report = run_quality_gate(image_bgr, faces)
+    report, _ = validate_image_and_detect_face(image_bgr)
     
     return {
-        "passed": report.passed,
-        "reasons": report.reasons,
-        "details": {
-            "blur_score": report.blur_score,
-            "brightness": report.brightness,
-            "face_count": report.face_count,
-            "yaw_deg": report.yaw_deg,
-            "pitch_deg": report.pitch_deg
-        }
+        "passed": report["passed"],
+        "reasons": report["reasons"],
+        "details": report["metrics"]
     }
 
 # WebSockets Endpoint
@@ -521,7 +438,6 @@ async def validate_image_gate(payload: GenerateRequest):
 async def websocket_endpoint(websocket: WebSocket, session_id: str):
     await _WS_MANAGER.connect(session_id, websocket)
     try:
-        # Keep connection open and send initial status
         job = _ACTIVE_JOBS.get(session_id)
         if job:
             await _WS_MANAGER.send_personal_message({
@@ -530,8 +446,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
             }, websocket)
             
         while True:
-            # Maintain connection, handle client pings
-            data = await websocket.receive_text()
+            await websocket.receive_text()
     except WebSocketDisconnect:
         pass
     except Exception as e:

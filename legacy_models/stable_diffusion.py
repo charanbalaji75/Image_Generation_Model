@@ -9,6 +9,12 @@ import logging
 import numpy as np
 import torch
 from PIL import Image
+
+# Monkey-patch transformers.utils to resolve FLAX_WEIGHTS_NAME missing in transformers v5
+import transformers.utils
+if not hasattr(transformers.utils, "FLAX_WEIGHTS_NAME"):
+    transformers.utils.FLAX_WEIGHTS_NAME = "flax_model.msgpack"
+
 from diffusers import (
     StableDiffusionXLControlNetPipeline,
     ControlNetModel,
@@ -19,10 +25,12 @@ from utils.config import (
     SDXL_MODEL_ID,
     CONTROLNET_MODEL_ID,
     IP_ADAPTER_REPO,
+    IP_ADAPTER_WEIGHTS,
     DEVICE,
     DTYPE,
     IMAGE_SIZE,
     IDENTITY_STRENGTH,
+    COMPILE_UNET,
 )
 
 logger = logging.getLogger("expr_gen.stable_diffusion")
@@ -127,13 +135,14 @@ class ExpressionGenerator:
             self.pipe.scheduler.config
         )
 
-        # 4. Load IP-Adapter weights (ip-adapter.bin)
+        # 4. Load IP-Adapter weights (ip-adapter-faceid_sdxl.bin)
         try:
-            logger.info(f"Loading IP-Adapter from '{IP_ADAPTER_REPO}' with weight_name='ip-adapter.bin' (local-only)...")
+            logger.info(f"Loading IP-Adapter from '{IP_ADAPTER_REPO}' with weight_name='{IP_ADAPTER_WEIGHTS}' (local-only)...")
             self.pipe.load_ip_adapter(
                 IP_ADAPTER_REPO,
-                subfolder=None,
-                weight_name="ip-adapter.bin",
+                subfolder="",
+                weight_name=IP_ADAPTER_WEIGHTS,
+                image_encoder_folder=None,
                 local_files_only=True
             )
             logger.info("IP-Adapter loaded successfully from local cache.")
@@ -142,8 +151,9 @@ class ExpressionGenerator:
             try:
                 self.pipe.load_ip_adapter(
                     IP_ADAPTER_REPO,
-                    subfolder=None,
-                    weight_name="ip-adapter.bin",
+                    subfolder="",
+                    weight_name=IP_ADAPTER_WEIGHTS,
+                    image_encoder_folder=None,
                     local_files_only=False
                 )
                 logger.info("IP-Adapter loaded successfully from Hub.")
@@ -170,12 +180,13 @@ class ExpressionGenerator:
             self.pipe.enable_attention_slicing()
 
         # Optional PyTorch UNet compilation (performance compile)
-        try:
-            logger.info("Compiling UNet model graph using torch.compile()...")
-            self.pipe.unet = torch.compile(self.pipe.unet, mode="reduce-overhead")
-            logger.info("UNet compilation completed successfully.")
-        except Exception as e:
-            logger.info(f"torch.compile() bypassed or failed on this platform: {e}")
+        if COMPILE_UNET:
+            try:
+                logger.info("Compiling UNet model graph using torch.compile()...")
+                self.pipe.unet = torch.compile(self.pipe.unet, mode="reduce-overhead")
+                logger.info("UNet compilation completed successfully.")
+            except Exception as e:
+                logger.info(f"torch.compile() bypassed or failed on this platform: {e}")
 
         self._loaded = True
         logger.info("All model components successfully initialized and loaded into expression generation pipeline.")
@@ -215,9 +226,9 @@ class ExpressionGenerator:
             negative_prompt=expr_cfg.negative_prompt,
             image=control_image,
             ip_adapter_image_embeds=[embeds],
-            num_inference_steps=expr_cfg.steps,
-            guidance_scale=expr_cfg.cfg_scale,
-            controlnet_conditioning_scale=expr_cfg.controlnet_weight,
+            num_inference_steps=int(expr_cfg.steps),
+            guidance_scale=float(expr_cfg.cfg_scale),
+            controlnet_conditioning_scale=float(expr_cfg.controlnet_weight),
             height=IMAGE_SIZE,
             width=IMAGE_SIZE,
             generator=generator,

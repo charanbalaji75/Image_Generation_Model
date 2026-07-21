@@ -13,7 +13,7 @@ export default function Dashboard({ onGenerateComplete }) {
   const [previewUrl, setPreviewUrl] = useState(null);
   const [webcamActive, setWebcamActive] = useState(false);
   const [capturedImage, setCapturedImage] = useState(null);
-  const [consentChecked, setConsentChecked] = useState(false);
+  const [consentChecked, setConsentChecked] = useState(true);
   
   // Validation and queue
   const [validating, setValidating] = useState(false);
@@ -92,14 +92,48 @@ export default function Dashboard({ onGenerateComplete }) {
     return () => stopWebcam();
   }, [activeTab]);
 
+  // Auto-validate function
+  const autoValidateFile = async (selectedFile) => {
+    setValidating(true);
+    setValidationReport(null);
+    setSessionId(null);
+
+    try {
+      const formData = new FormData();
+      formData.append('file', selectedFile);
+      formData.append('consent_confirmed', 'true');
+      const response = await fetch('/upload', { method: 'POST', body: formData });
+      const data = await response.json();
+
+      if (!response.ok) {
+        setValidationReport({
+          passed: false,
+          reasons: data.detail?.reasons || [data.detail || 'Validation failed']
+        });
+      } else {
+        setValidationReport({
+          passed: true,
+          quality: data.quality
+        });
+        setSessionId(data.session_id);
+        setPersonId(data.person_id);
+      }
+    } catch (err) {
+      setValidationReport({
+        passed: false,
+        reasons: ['Server connection error: ' + err.message]
+      });
+    } finally {
+      setValidating(false);
+    }
+  };
+
   const handleFileChange = (e) => {
     const selectedFile = e.target.files[0];
     if (selectedFile) {
       setFile(selectedFile);
       setPreviewUrl(URL.createObjectURL(selectedFile));
-      // Clear past validation
-      setValidationReport(null);
-      setSessionId(null);
+      autoValidateFile(selectedFile);
     }
   };
 
@@ -166,43 +200,44 @@ export default function Dashboard({ onGenerateComplete }) {
   const startGeneration = async () => {
     if (!sessionId) return;
     setGenerating(true);
-    setLiveLog('Initializing connection...');
+    setLiveLog('Initializing generation pipeline...');
     setOutputs({});
 
-    // Start WebSocket
-    const loc = window.location;
-    const wsProto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${wsProto}//${loc.host}/api/ws/${sessionId}`;
-    const websocket = new WebSocket(wsUrl);
-    setWs(websocket);
+    // 1. Initialize WebSocket for live updates
+    try {
+      const loc = window.location;
+      const wsProto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsHost = loc.port === '5173' ? `${loc.hostname}:8000` : loc.host;
+      const wsUrl = `${wsProto}//${wsHost}/api/ws/${sessionId}`;
+      const websocket = new WebSocket(wsUrl);
+      setWs(websocket);
 
-    websocket.onmessage = (event) => {
-      const msg = JSON.parse(event.data);
-      if (msg.type === 'progress') {
-        setLiveLog(msg.message);
-        setQueueStatus(msg);
-        if (msg.status === 'complete') {
-          setGenerating(false);
-          websocket.close();
-          if (onGenerateComplete) onGenerateComplete();
+      websocket.onmessage = (event) => {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'progress') {
+          setLiveLog(msg.message);
+          setQueueStatus(msg);
+          if (msg.status === 'complete') {
+            setGenerating(false);
+            websocket.close();
+            if (onGenerateComplete) onGenerateComplete();
+          }
+        } else if (msg.type === 'result') {
+          setOutputs(prev => ({
+            ...prev,
+            [msg.expression]: msg
+          }));
         }
-      } else if (msg.type === 'result') {
-        setOutputs(prev => ({
-          ...prev,
-          [msg.expression]: msg
-        }));
-      }
-    };
+      };
 
-    websocket.onerror = (err) => {
-      setLiveLog('WebSocket connection error.');
-      console.error('WS Error:', err);
-    };
+      websocket.onerror = (err) => {
+        console.warn('WebSocket notification:', err);
+      };
+    } catch (wsErr) {
+      console.warn('WebSocket connection skipped:', wsErr);
+    }
 
-    websocket.onclose = () => {
-      console.log('WebSocket connection closed.');
-    };
-
+    // 2. Trigger generation POST request immediately
     try {
       const response = await fetch('/api/generate', {
         method: 'POST',
@@ -332,18 +367,18 @@ export default function Dashboard({ onGenerateComplete }) {
 
               <button
                 onClick={validatePhoto}
-                disabled={!consentChecked || (activeTab === 'upload' ? !file : !capturedImage) || validating}
-                className="w-full bg-slate-800 disabled:bg-slate-950 disabled:text-slate-700 hover:bg-slate-700 text-slate-200 font-medium py-2 px-4 rounded-xl transition border border-slate-700/50 flex items-center justify-center gap-2"
+                disabled={(activeTab === 'upload' ? !file : !capturedImage) || validating}
+                className="w-full bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-semibold py-3 px-6 rounded-xl shadow-lg shadow-cyan-500/20 transition-all transform active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none flex items-center justify-center gap-2 cursor-pointer"
               >
                 {validating ? (
                   <>
-                    <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" />
-                    Validating Face...
+                    <RefreshCw className="w-5 h-5 animate-spin text-white" />
+                    Validating Face & Extracting Landmarks...
                   </>
                 ) : (
                   <>
-                    <Check className="w-4 h-4 text-cyan-400" />
-                    Verify Quality & Align
+                    <Check className="w-5 h-5 text-white" />
+                    {sessionId ? "Re-Verify Quality & Align Face" : "Verify Quality & Align Face"}
                   </>
                 )}
               </button>

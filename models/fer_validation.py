@@ -1,3 +1,4 @@
+import os
 import logging
 from PIL import Image
 from transformers import pipeline
@@ -30,12 +31,21 @@ class FERValidator:
         try:
             import os
             token = os.environ.get("HF_TOKEN", False)
-            self.classifier = pipeline(
-                "image-classification",
-                model=FER_MODEL_ID,
-                device=device,
-                token=token
-            )
+            try:
+                self.classifier = pipeline(
+                    "image-classification",
+                    model=FER_MODEL_ID,
+                    device=device,
+                    token=token
+                )
+            except Exception as e_token:
+                logger.warning(f"Failed to load FER model online with default token ({e_token}). Retrying with token=False...")
+                self.classifier = pipeline(
+                    "image-classification",
+                    model=FER_MODEL_ID,
+                    device=device,
+                    token=False
+                )
             self._loaded = True
         except Exception as e:
             logger.warning(f"Failed to load FER model online ({e}). Retrying with local cached files only...")

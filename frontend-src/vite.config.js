@@ -6,14 +6,23 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
-      '/upload': 'http://localhost:8000',
-      '/capture': 'http://localhost:8000',
+      '/upload': {
+        target: 'http://127.0.0.1:8000',
+        changeOrigin: true,
+      },
+      '/capture': {
+        target: 'http://127.0.0.1:8000',
+        changeOrigin: true,
+      },
       '/api': {
-        target: 'http://localhost:8000',
+        target: 'http://127.0.0.1:8000',
         changeOrigin: true,
         ws: true,
       },
-      '/static': 'http://localhost:8000',
+      '/static': {
+        target: 'http://127.0.0.1:8000',
+        changeOrigin: true,
+      },
     }
   },
   build: {

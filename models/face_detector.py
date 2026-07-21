@@ -6,6 +6,13 @@ import cv2
 import numpy as np
 import urllib.request
 from pathlib import Path
+
+try:
+    import absl.logging
+    absl.logging.set_verbosity(absl.logging.ERROR)
+except Exception:
+    pass
+
 import mediapipe as mp
 from mediapipe.tasks.python import vision
 from mediapipe.tasks import python
@@ -16,11 +23,6 @@ from utils.config import DEVICE
 
 class FaceDetector:
     def __init__(self):
-        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if DEVICE == "cuda" \
-            else ["CPUExecutionProvider"]
-        self.app = FaceAnalysis(name="antelopev2", providers=providers)
-        self.app.prepare(ctx_id=0 if DEVICE == "cuda" else -1, det_size=(640, 640))
-
         model_path = Path("models/face_landmarker.task")
         if not model_path.exists():
             model_path.parent.mkdir(parents=True, exist_ok=True)
@@ -37,9 +39,37 @@ class FaceDetector:
         )
         self._mp_face_mesh = vision.FaceLandmarker.create_from_options(options)
 
+    @property
+    def app(self):
+        from models.model_manager import ModelManager
+        return ModelManager.instance().load_face_analysis()
+
     def detect(self, image_bgr: np.ndarray):
         """Returns list of InsightFace face objects: .bbox, .kps, .embedding, .landmark_3d_68"""
-        return self.app.get(image_bgr)
+        h, w = image_bgr.shape[:2]
+        max_dim = max(h, w)
+        if max_dim > 1024:
+            scale = 1024.0 / max_dim
+            w_det, h_det = int(w * scale), int(h * scale)
+            det_img = cv2.resize(image_bgr, (w_det, h_det), interpolation=cv2.INTER_AREA)
+        else:
+            scale = 1.0
+            det_img = image_bgr
+
+        faces = self.app.get(det_img)
+
+        if scale != 1.0:
+            for face in faces:
+                if hasattr(face, "bbox") and face.bbox is not None:
+                    face.bbox = face.bbox / scale
+                if hasattr(face, "kps") and face.kps is not None:
+                    face.kps = face.kps / scale
+                if hasattr(face, "landmark_3d_68") and face.landmark_3d_68 is not None:
+                    face.landmark_3d_68 = face.landmark_3d_68 / scale
+                if hasattr(face, "landmark_2d_106") and face.landmark_2d_106 is not None:
+                    face.landmark_2d_106 = face.landmark_2d_106 / scale
+
+        return faces
 
     def detect_landmarks_mediapipe(self, image_bgr: np.ndarray):
         """Secondary landmark pass (468-point mesh), useful for ControlNet face conditioning."""

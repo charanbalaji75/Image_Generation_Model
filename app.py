@@ -1,5 +1,12 @@
 import os
+os.environ["GLOG_minloglevel"] = "3"
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+
+# Monkey-patch transformers.utils to resolve FLAX_WEIGHTS_NAME missing in transformers v5
+import transformers.utils
+if not hasattr(transformers.utils, "FLAX_WEIGHTS_NAME"):
+    transformers.utils.FLAX_WEIGHTS_NAME = "flax_model.msgpack"
 
 import logging
 import asyncio
@@ -22,10 +29,45 @@ logging.basicConfig(
 )
 logger = logging.getLogger("expr_gen")
 
+from contextlib import asynccontextmanager
+
+# Background worker queue loop task reference
+queue_task = None
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global queue_task
+    logger.info(f"Starting up Synthetic Expression Generator. Inference device: {DEVICE}")
+    
+    # Initialize and spawn the background asyncio queue loop worker
+    from api.generate import queue_loop
+    queue_task = asyncio.create_task(queue_loop())
+    logger.info("Background queue loop worker task spawned.")
+
+    # Pre-warm heavy generative models in a daemon thread so generation starts instantly
+    import threading
+    def _prewarm_models():
+        try:
+            from models.model_manager import ModelManager
+            ModelManager.instance().load_models()
+        except Exception as e:
+            logger.warning(f"Background model pre-warming skipped or interrupted: {e}")
+
+    prewarm_thread = threading.Thread(target=_prewarm_models, daemon=True)
+    prewarm_thread.start()
+    logger.info("Background model pre-warming daemon thread launched.")
+
+    yield
+
+    if queue_task:
+        queue_task.cancel()
+        logger.info("Background queue loop worker task stopped.")
+
 app = FastAPI(
     title="Synthetic Facial Expression Generator",
     description="Generates seven identity-preserving facial expressions from a photo for FER dataset augmentation.",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -67,22 +109,6 @@ async def root():
         "message": "React build index.html not found. Access endpoints directly or compile frontend."
     }
 
-# Background worker queue loop task reference
-queue_task = None
-
-@app.on_event("startup")
-async def startup_event():
-    global queue_task
-    logger.info(f"Starting up Synthetic Expression Generator. Inference device: {DEVICE}")
-    
-    # Initialize and spawn the background asyncio queue loop worker
-    from api.generate import queue_loop
-    queue_task = asyncio.create_task(queue_loop())
-    logger.info("Background queue loop worker task spawned.")
-
-@app.on_event("shutdown")
-async def shutdown_event():
-    global queue_task
-    if queue_task:
-        queue_task.cancel()
-        logger.info("Background queue loop worker task stopped.")
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("app:app", host="0.0.0.0", port=8000, reload=True, reload_excludes=["venv"])
