@@ -172,11 +172,11 @@ export default function Dashboard({ onGenerateComplete }) {
         });
       }
 
-      const data = await response.json();
       if (!response.ok) {
+        const errors = data.detail?.errors || data.detail?.reasons || (typeof data.detail === 'string' ? [data.detail] : ['Validation failed']);
         setValidationReport({
           passed: false,
-          reasons: data.detail?.reasons || [data.detail || 'Validation failed']
+          reasons: errors
         });
       } else {
         setValidationReport({
