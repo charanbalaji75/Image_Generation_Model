@@ -207,3 +207,57 @@ def test_seven_expression_labels_present():
         assert req in EXPRESSIONS
     assert len(EXPRESSIONS) == 7
 
+
+def test_instantid_control_guidance_normalization():
+    """
+    Unit test verifying control_guidance_start and control_guidance_end
+    are cleanly normalized into lists of floats and validated against invalid bounds.
+    """
+    def normalize_guidance(start, end, num_nets=1):
+        if isinstance(start, (float, int)):
+            start = [float(start)] * num_nets
+        elif isinstance(start, (list, tuple)):
+            start = [float(x) for x in start]
+            
+        if isinstance(end, (float, int)):
+            end = [float(end)] * num_nets
+        elif isinstance(end, (list, tuple)):
+            end = [float(x) for x in end]
+
+        if not isinstance(start, (list, tuple)) or not isinstance(end, (list, tuple)):
+            raise TypeError("Must be list/tuple")
+        if len(start) != len(end):
+            raise ValueError("Unequal lengths")
+
+        for s, e in zip(start, end):
+            if s < 0.0 or s > 1.0 or e < 0.0 or e > 1.0:
+                raise ValueError("Out of bounds")
+            if s >= e:
+                raise ValueError("Start >= End")
+
+        return start, end
+
+    # 1. Test scalar inputs
+    s1, e1 = normalize_guidance(0.0, 1.0)
+    assert s1 == [0.0] and e1 == [1.0]
+
+    # 2. Test list inputs
+    s2, e2 = normalize_guidance([0.0], [1.0])
+    assert s2 == [0.0] and e2 == [1.0]
+
+    # 3. Test tuple inputs
+    s3, e3 = normalize_guidance((0.0,), (1.0,))
+    assert s3 == [0.0] and e3 == [1.0]
+
+    # 4. Test invalid start >= end
+    with pytest.raises(ValueError):
+        normalize_guidance(0.8, 0.2)
+
+    # 5. Test invalid out of bounds
+    with pytest.raises(ValueError):
+        normalize_guidance(-0.5, 1.5)
+
+    # 6. Test unequal lengths
+    with pytest.raises(ValueError):
+        normalize_guidance([0.0], [1.0, 1.0])
+

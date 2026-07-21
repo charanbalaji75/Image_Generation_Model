@@ -738,35 +738,75 @@ class StableDiffusionXLInstantIDPipeline(StableDiffusionXLControlNetPipeline):
             )
 
         controlnet = self.controlnet._orig_mod if is_compiled_module(self.controlnet) else self.controlnet
+        # Determine number of ControlNets
+        num_controlnets = 1
+        if isinstance(controlnet, MultiControlNetModel):
+            num_controlnets = len(controlnet.nets)
+        elif hasattr(controlnet, "nets"):
+            num_controlnets = len(controlnet.nets)
 
-        # align format for control guidance
-        if not isinstance(control_guidance_start, list) and isinstance(control_guidance_end, list):
-            control_guidance_start = len(control_guidance_end) * [control_guidance_start]
-        elif not isinstance(control_guidance_end, list) and isinstance(control_guidance_start, list):
-            control_guidance_end = len(control_guidance_start) * [control_guidance_end]
-        elif not isinstance(control_guidance_start, list) and not isinstance(control_guidance_end, list):
-            mult = len(controlnet.nets) if isinstance(controlnet, MultiControlNetModel) else 1
-            control_guidance_start, control_guidance_end = (
-                mult * [control_guidance_start],
-                mult * [control_guidance_end],
-            )
+        # Normalize control_guidance_start to list[float]
+        if isinstance(control_guidance_start, (float, int)):
+            control_guidance_start = [float(control_guidance_start)] * num_controlnets
+        elif isinstance(control_guidance_start, (list, tuple)):
+            control_guidance_start = [float(x) for x in control_guidance_start]
+
+        # Normalize control_guidance_end to list[float]
+        if isinstance(control_guidance_end, (float, int)):
+            control_guidance_end = [float(control_guidance_end)] * num_controlnets
+        elif isinstance(control_guidance_end, (list, tuple)):
+            control_guidance_end = [float(x) for x in control_guidance_end]
+
+        # Validation before zip
+        if not isinstance(control_guidance_start, (list, tuple)):
+            raise TypeError("control_guidance_start must be normalized to a list before validation.")
+        if not isinstance(control_guidance_end, (list, tuple)):
+            raise TypeError("control_guidance_end must be normalized to a list before validation.")
+        if len(control_guidance_start) != len(control_guidance_end):
+            raise ValueError(f"control_guidance_start ({len(control_guidance_start)}) and control_guidance_end ({len(control_guidance_end)}) must have equal lengths.")
+
+        for start, end in zip(control_guidance_start, control_guidance_end):
+            if start < 0.0 or start > 1.0:
+                raise ValueError(f"Invalid control guidance start: {start}")
+            if end < 0.0 or end > 1.0:
+                raise ValueError(f"Invalid control guidance end: {end}")
+            if start >= end:
+                raise ValueError(f"control guidance start ({start}) must be less than end ({end}).")
+
+        # Normalize controlnet_conditioning_scale
+        if isinstance(controlnet, ControlNetModel):
+            if isinstance(controlnet_conditioning_scale, (list, tuple)):
+                controlnet_conditioning_scale = float(controlnet_conditioning_scale[0])
+            else:
+                controlnet_conditioning_scale = float(controlnet_conditioning_scale)
+        elif isinstance(controlnet, MultiControlNetModel):
+            if isinstance(controlnet_conditioning_scale, (float, int)):
+                controlnet_conditioning_scale = [float(controlnet_conditioning_scale)] * num_controlnets
+            elif isinstance(controlnet_conditioning_scale, (list, tuple)):
+                controlnet_conditioning_scale = [float(x) for x in controlnet_conditioning_scale]
+
+        logger.info(
+            "[INSTANTID] Normalized control guidance: start=%s end=%s",
+            control_guidance_start,
+            control_guidance_end
+        )
 
         # 1. Check inputs. Raise error if not correct
         self.check_inputs(
-            prompt,
-            prompt_2,
-            image,
-            callback_steps,
-            negative_prompt,
-            negative_prompt_2,
-            prompt_embeds,
-            negative_prompt_embeds,
-            pooled_prompt_embeds,
-            negative_pooled_prompt_embeds,
-            controlnet_conditioning_scale,
-            control_guidance_start,
-            control_guidance_end,
-            callback_on_step_end_tensor_inputs,
+            prompt=prompt,
+            prompt_2=prompt_2,
+            image=image,
+            callback_steps=callback_steps,
+            negative_prompt=negative_prompt,
+            negative_prompt_2=negative_prompt_2,
+            prompt_embeds=prompt_embeds,
+            negative_prompt_embeds=negative_prompt_embeds,
+            pooled_prompt_embeds=pooled_prompt_embeds,
+            negative_pooled_prompt_embeds=negative_pooled_prompt_embeds,
+            controlnet_conditioning_scale=controlnet_conditioning_scale,
+            control_guidance_start=control_guidance_start,
+            control_guidance_end=control_guidance_end,
+            callback_on_step_end_tensor_inputs=callback_on_step_end_tensor_inputs,
         )
 
         self._guidance_scale = guidance_scale

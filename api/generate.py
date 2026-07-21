@@ -207,6 +207,7 @@ async def process_generation_job(session_id: str, expressions: list[str], initia
 
     for expr, res in res_data["results"].items():
         sim_score = res["identity_similarity"]
+        conf_score = res.get("confidence", sim_score)
         img_url = res["path"]
 
         # Record in history and dataset services
@@ -214,7 +215,7 @@ async def process_generation_job(session_id: str, expressions: list[str], initia
             session_id=session_id,
             expression=expr,
             image_path=img_url,
-            confidence=sim_score,
+            confidence=conf_score,
             seed=base_seed,
             prompt="",
             metrics={"identity_similarity": sim_score}
@@ -224,7 +225,7 @@ async def process_generation_job(session_id: str, expressions: list[str], initia
             person_id=person_id,
             expression=expr,
             image_path=res["local_path"],
-            confidence=sim_score,
+            confidence=conf_score,
             seed=base_seed,
             prompt="",
             metrics={"identity_similarity": sim_score}

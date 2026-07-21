@@ -179,12 +179,17 @@ class ModelManager:
 
             # 6. Apply VRAM optimizations if on CUDA
             if DEVICE == "cuda":
-                logger.info("Applying VRAM optimizations for GPU (enable_model_cpu_offload + VAE slicing & tiling)...")
+                logger.info("Applying VRAM optimizations for 6GB GPU (enable_model_cpu_offload + VAE slicing & tiling)...")
                 try:
                     self.pipe.enable_model_cpu_offload()
+                    logger.info("Model CPU offloading enabled successfully.")
                 except Exception as e_offload:
-                    logger.warning(f"Model CPU offload setup note: {e_offload}")
-                    self.pipe.to("cuda")
+                    logger.warning(f"Model CPU offload setup note: {e_offload}. Falling back to pipe.to('cuda')...")
+                    self.pipe.to("cuda", dtype=DTYPE)
+
+                if hasattr(self.pipe, "image_proj_model") and self.pipe.image_proj_model is not None:
+                    self.pipe.image_proj_model.to(DTYPE)
+
                 self.pipe.enable_vae_slicing()
                 self.pipe.enable_vae_tiling()
                 try:

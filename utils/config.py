@@ -10,6 +10,7 @@ os.environ["GLOG_minloglevel"] = "3"
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 os.environ["GLOG_logtostderr"] = "0"
 os.environ["GLOG_stderrthreshold"] = "3"
+os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 os.environ.pop("HF_TOKEN", None)
 
 try:

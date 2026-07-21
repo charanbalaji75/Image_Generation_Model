@@ -2,6 +2,7 @@ import os
 os.environ["GLOG_minloglevel"] = "3"
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 
 # Monkey-patch transformers.utils to resolve FLAX_WEIGHTS_NAME missing in transformers v5
 import transformers.utils
