@@ -37,15 +37,27 @@ async def upload_image(
     dest_path: Path = UPLOAD_DIR / f"{session_id}.png"
 
     contents = await file.read()
-    npbuf = np.frombuffer(contents, np.uint8)
-    image_bgr = await asyncio.to_thread(cv2.imdecode, npbuf, cv2.IMREAD_COLOR)
-    if image_bgr is None:
-        raise HTTPException(status_code=400, detail="Could not decode image")
+    try:
+        from utils.image_processing import decode_and_orient_image
+        image_bgr = await asyncio.to_thread(decode_and_orient_image, contents)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Could not decode image: {e}")
 
     report, faces = await asyncio.to_thread(validate_image_and_detect_face, image_bgr)
 
     if not report["passed"]:
-        raise HTTPException(status_code=422, detail={"reasons": report["reasons"]})
+        errors_list = report.get("errors", report.get("reasons", []))
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "success": False,
+                "stage": "quality_gate",
+                "message": "Input image failed quality validation.",
+                "errors": errors_list,
+                "reasons": errors_list,
+                "metrics": report.get("metrics", {})
+            }
+        )
 
     # Save original image
     await asyncio.to_thread(cv2.imwrite, str(dest_path), image_bgr)

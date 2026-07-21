@@ -109,6 +109,30 @@ async def root():
         "message": "React build index.html not found. Access endpoints directly or compile frontend."
     }
 
+@app.get("/api/health")
+async def health_check():
+    """Returns application status, active device, and quality gate configuration thresholds."""
+    from config.settings import (
+        MIN_INPUT_WIDTH, MIN_INPUT_HEIGHT, MIN_FACE_WIDTH, MIN_FACE_HEIGHT,
+        MAX_YAW_DEG, MAX_PITCH_DEG, MAX_ROLL_DEG, SDXL_MODEL_ID, DTYPE
+    )
+    return {
+        "status": "healthy",
+        "version": "1.0.0",
+        "device": str(DEVICE),
+        "dtype": str(DTYPE),
+        "sdxl_model_id": str(SDXL_MODEL_ID),
+        "quality_gate_thresholds": {
+            "min_input_width": MIN_INPUT_WIDTH,
+            "min_input_height": MIN_INPUT_HEIGHT,
+            "min_face_width": MIN_FACE_WIDTH,
+            "min_face_height": MIN_FACE_HEIGHT,
+            "max_yaw_deg": MAX_YAW_DEG,
+            "max_pitch_deg": MAX_PITCH_DEG,
+            "max_roll_deg": MAX_ROLL_DEG,
+        }
+    }
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("app:app", host="0.0.0.0", port=8000, reload=True, reload_excludes=["venv"])
