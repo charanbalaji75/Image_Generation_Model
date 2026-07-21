@@ -129,25 +129,25 @@ def test_quality_gate_valid_front_facing_portrait():
 
 
 def test_quality_gate_image_resolution_rejection():
-    # 488x628 image (below 512 height requirement)
-    img = np.zeros((488, 628, 3), dtype=np.uint8)
-    face = MockFace(bbox=[50, 50, 350, 350])
+    # 200x300 image (below 256 height requirement)
+    img = np.zeros((200, 300, 3), dtype=np.uint8)
+    face = MockFace(bbox=[50, 50, 150, 150])
     
     report = run_quality_gate(img, faces=[face])
     
     assert report.passed is False
-    assert any("minimum required height is 512px" in r for r in report.reasons)
+    assert any("minimum required height is 256px" in r for r in report.reasons)
 
 
 def test_quality_gate_face_size_rejection():
     img = np.zeros((1024, 1024, 3), dtype=np.uint8)
-    # Tiny 100x100 face (below 256 MIN_FACE_WIDTH)
-    face = MockFace(bbox=[200, 200, 300, 300])
+    # Tiny 50x50 face (below 128 MIN_FACE_WIDTH)
+    face = MockFace(bbox=[200, 200, 250, 250])
     
     report = run_quality_gate(img, faces=[face])
     
     assert report.passed is False
-    assert any("Face width is 100px" in r for r in report.reasons)
+    assert any("Face width is 50px" in r for r in report.reasons)
 
 
 def test_quality_gate_no_face_rejection():

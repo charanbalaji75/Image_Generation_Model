@@ -72,10 +72,10 @@ MODEL_IMAGE_SIZE = 256
 NUM_DDIM_STEPS = 50
 
 # Canonical Quality Gate Thresholds
-MIN_INPUT_WIDTH = int(os.getenv("MIN_INPUT_WIDTH", "512"))
-MIN_INPUT_HEIGHT = int(os.getenv("MIN_INPUT_HEIGHT", "512"))
-MIN_FACE_WIDTH = int(os.getenv("MIN_FACE_WIDTH", "256"))
-MIN_FACE_HEIGHT = int(os.getenv("MIN_FACE_HEIGHT", "256"))
+MIN_INPUT_WIDTH = int(os.getenv("MIN_INPUT_WIDTH", "256"))
+MIN_INPUT_HEIGHT = int(os.getenv("MIN_INPUT_HEIGHT", "256"))
+MIN_FACE_WIDTH = int(os.getenv("MIN_FACE_WIDTH", "128"))
+MIN_FACE_HEIGHT = int(os.getenv("MIN_FACE_HEIGHT", "128"))
 
 MAX_YAW_DEG = float(os.getenv("MAX_YAW_DEG", "35.0"))
 MAX_PITCH_DEG = float(os.getenv("MAX_PITCH_DEG", "35.0"))
